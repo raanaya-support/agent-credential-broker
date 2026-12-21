@@ -16,7 +16,7 @@ const MAX_LINE = 1024 * 1024;
 const HELLO_TIMEOUT_MS = 5000;
 
 const AGENT_METHODS = new Set(['requestLogin', 'grantStatus', 'listGrants']);
-const FILLER_METHODS = new Set(['claimSecret', 'fillResult', 'pair']);
+const FILLER_METHODS = new Set(['claimSecret', 'fillResult', 'pair', 'autoFill']);
 const FILL_ERROR_CODES = new Set<string>([
   'no_filler', 'not_paired', 'no_tab', 'ambiguous_tab', 'origin_mismatch', 'not_top_frame', 'no_form',
   'cross_origin_action', 'submit_failed', 'injection_failed', 'decrypt_failed', 'job_expired', 'timeout',
@@ -149,14 +149,23 @@ export class IpcServer {
         return service.claimSecret(p as unknown as Parameters<BrokerService['claimSecret']>[0], service.pairedPublicKey());
       case 'pair':
         return service.requestPairing(p.publicKey as string);
+      case 'autoFill':
+        // Only a paired filler may start automatic fills; the secret is sealed to that key anyway.
+        if (!service.pairedPublicKey()) throw new BrokerError('not_paired', 'The extension is not paired.');
+        if (typeof p.tabOrigin !== 'string') throw new BrokerError('bad_params', 'tabOrigin is required.');
+        return service.autoFill({ tabOrigin: p.tabOrigin });
       case 'fillResult': {
         if (typeof p.jobId !== 'string' || (p.status !== 'submitted' && p.status !== 'error')) {
           throw new BrokerError('bad_params', 'Invalid fillResult.');
         }
+        const code = typeof p.code === 'string' && FILL_ERROR_CODES.has(p.code) ? (p.code as FillErrorCode) : undefined;
+        if (service.recordAutoResult(p.jobId, p.status, code)) return { accepted: true };
+        // R5: "submitted" is only believable for a job whose secret was claimed.
+        const status = p.status === 'submitted' && !service.isJobClaimed(p.jobId) ? 'error' : p.status;
         const params: FillResultParams = {
           jobId: p.jobId,
-          status: p.status,
-          code: typeof p.code === 'string' && FILL_ERROR_CODES.has(p.code) ? (p.code as FillErrorCode) : undefined,
+          status,
+          code: status === 'error' && p.status === 'submitted' ? 'job_expired' : code,
         };
         return { accepted: filler.handleFillResult(params) };
       }

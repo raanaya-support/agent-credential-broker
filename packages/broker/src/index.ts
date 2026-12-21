@@ -35,6 +35,11 @@ export interface StartBrokerOptions {
   notifier?: Notifier;
 }
 
+export interface StartBrokerExtra {
+  /** Extra hosts never to fill automatically. Defaults to ACB_SENSITIVE_HOSTS (comma-separated). */
+  sensitiveHosts?: string[];
+}
+
 export interface RunningBroker {
   stop(): Promise<void>;
   dashboardUrl: string;
@@ -43,7 +48,7 @@ export interface RunningBroker {
   store: GrantStore;
 }
 
-export async function startBroker(opts: StartBrokerOptions): Promise<RunningBroker> {
+export async function startBroker(opts: StartBrokerOptions & StartBrokerExtra): Promise<RunningBroker> {
   const home = opts.home ?? acbHome();
   mkdirSync(home, { recursive: true });
   const store = new GrantStore(path.join(home, 'broker.db'), opts.clock);
@@ -56,7 +61,8 @@ export async function startBroker(opts: StartBrokerOptions): Promise<RunningBrok
   const filler = new ExtensionFiller(opts.clock);
   const placeholderUrl = `http://127.0.0.1:${port}`;
   const notifier = opts.notifier ?? new DashboardNotifier(placeholderUrl);
-  const service = new BrokerService({ store, vault: opts.vault, filler, notifier, clock: opts.clock });
+  const sensitiveHosts = opts.sensitiveHosts ?? (process.env.ACB_SENSITIVE_HOSTS ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+  const service = new BrokerService({ store, vault: opts.vault, filler, notifier, clock: opts.clock, sensitiveHosts });
   const ipc = new IpcServer({ path: pipe, service, filler });
   const dashboard = new DashboardServer({ service, store, publicDir, port, clock: opts.clock });
 

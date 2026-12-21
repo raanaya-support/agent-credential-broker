@@ -23,6 +23,14 @@ export interface VaultItemRef {
   name: string;
   /** Exact origins derived from the item's URIs (unparseable URIs are dropped by the adapter). */
   origins: Origin[];
+  /**
+   * The human's standing authorisation, set in the vault itself (the KeePass tag "agent-auto"):
+   * the browser extension may fill this item on its exact origins without a per-login approval.
+   * Absent/false means the normal approval flow.
+   */
+  autoFill?: boolean;
+  /** The human marked this item as never to be filled (the KeePass tag "agent-block"). */
+  blocked?: boolean;
 }
 
 /**
@@ -32,6 +40,8 @@ export interface VaultItemRef {
 export interface SecretMaterial {
   readonly username: string;
   readonly password: string;
+  /** Current one-time code (TOTP), computed by the vault adapter at release time. */
+  readonly totp?: string;
 }
 
 export type VaultStatus = 'unlocked' | 'locked' | 'unavailable';
@@ -163,7 +173,10 @@ export type AuditEvent =
   | 'pair_reset'
   | 'vault_unlock'
   | 'dashboard_login'
-  | 'dashboard_auth_fail';
+  | 'dashboard_auth_fail'
+  | 'auto_fill_job'
+  | 'auto_fill_refused'
+  | 'auto_fill_result';
 
 export interface AuditEntry {
   id: number;

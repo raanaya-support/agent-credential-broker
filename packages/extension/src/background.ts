@@ -2,6 +2,7 @@
 // Logging rule: only job ids and error codes are ever logged, never values, origins or messages.
 import { NATIVE_HOST_NAME, exportPublicKey, normalizeOrigin, openSecret, pairingCode, secretAad } from '@acb/core';
 import type {
+  AutoFillResult,
   BrokerMessage,
   ClaimSecretResult,
   FillErrorCode,
@@ -10,7 +11,7 @@ import type {
   PairResult,
   RpcRequest,
 } from '@acb/core';
-import { fillAndSubmit } from './fill.js';
+import { detectLoginStep, fillAndSubmit } from './fill.js';
 import { loadOrCreateKeyPair } from './keystore.js';
 import { selectTab } from './select.js';
 
@@ -144,13 +145,19 @@ async function report(jobId: string, result: FillResult): Promise<void> {
   }
 }
 
-async function runFill(job: FillJobMessage): Promise<FillResult> {
+/** `knownTabId`: automatic fills already know their tab; agent-requested jobs pick one by origin. */
+async function runFill(job: FillJobMessage, knownTabId?: number): Promise<FillResult> {
   const err = (code: FillErrorCode): FillResult => ({ status: 'error', code });
   if (Date.now() >= job.expiresAt) return err('job_expired');
 
   const keys = await loadOrCreateKeyPair();
-  const [tabs, win] = await Promise.all([chrome.tabs.query({}), chrome.windows.getLastFocused()]);
-  const sel = selectTab(job.origin, tabs, win.id);
+  let sel: { ok: true; tabId: number } | { ok: false; code: FillErrorCode };
+  if (knownTabId !== undefined) {
+    sel = { ok: true, tabId: knownTabId };
+  } else {
+    const [tabs, win] = await Promise.all([chrome.tabs.query({}), chrome.windows.getLastFocused()]);
+    sel = selectTab(job.origin, tabs, win.id);
+  }
   if (!sel.ok) return err(sel.code);
 
   // Pin the exact document: documentId goes into the AAD and the injection target (closes the TOCTOU gap).
@@ -169,7 +176,7 @@ async function runFill(job: FillJobMessage): Promise<FillResult> {
   }
 
   // Decrypted creds live only in these locals and are dropped right after injection.
-  let creds: { username: string; password: string } | null = null;
+  let creds: { username: string; password: string; totp?: string } | null = null;
   try {
     creds = await openSecret(keys.privateKey, claim.sealed, secretAad(job.jobId, job.origin, documentId));
   } catch {
@@ -200,5 +207,65 @@ async function handleFillJob(job: FillJobMessage): Promise<void> {
   console.info('fill_job', job.jobId, result.status === 'error' ? result.code : 'submitted');
   await report(job.jobId, result);
 }
+
+// ---------- automatic filling (items the human tagged "agent-auto" in the vault) ----------
+// After a top-frame page load or SPA navigation, check (value-free) whether the page shows a
+// login, code or identifier field; only then ask the broker, which decides whether a tagged item
+// exists for this exact origin. A few delayed checks catch pages that render their form late.
+const AUTO_DELAYS_MS = [700, 2_000, 5_000];
+const autoTimers = new Map<number, number[]>();
+const autoBusy = new Set<number>();
+
+function cancelAuto(tabId: number): void {
+  for (const t of autoTimers.get(tabId) ?? []) clearTimeout(t);
+  autoTimers.delete(tabId);
+}
+
+function scheduleAuto(tabId: number): void {
+  cancelAuto(tabId);
+  autoTimers.set(tabId, AUTO_DELAYS_MS.map((d) => setTimeout(() => void tryAuto(tabId), d) as unknown as number));
+}
+
+async function tryAuto(tabId: number): Promise<void> {
+  if (!port || state.pairing !== 'paired' || autoBusy.has(tabId)) return;
+  autoBusy.add(tabId);
+  try {
+    const frame = await chrome.webNavigation.getFrame({ tabId, frameId: 0 }).catch(() => null);
+    if (!frame?.documentId) return;
+    const tabOrigin = normalizeOrigin(frame.url);
+    if (!tabOrigin) return;
+    const [probe] = await chrome.scripting
+      .executeScript({ target: { tabId, documentIds: [frame.documentId] }, world: 'ISOLATED', func: detectLoginStep })
+      .catch(() => [] as chrome.scripting.InjectionResult<boolean>[]);
+    if (probe?.result !== true) return;
+
+    let res: AutoFillResult;
+    try {
+      res = await call<AutoFillResult>('autoFill', { tabOrigin });
+    } catch {
+      return;
+    }
+    if (res.status !== 'job') return;
+    cancelAuto(tabId); // one fill per page; the next page load schedules again
+    let result: FillResult;
+    try {
+      result = await runFill({ type: 'fill_job', jobId: res.jobId, origin: res.origin, expiresAt: res.expiresAt }, tabId);
+    } catch {
+      result = { status: 'error', code: 'injection_failed' };
+    }
+    console.info('auto_fill', res.jobId, result.status === 'error' ? result.code : 'submitted');
+    await report(res.jobId, result);
+  } finally {
+    autoBusy.delete(tabId);
+  }
+}
+
+chrome.webNavigation.onCompleted.addListener((d) => {
+  if (d.frameId === 0) scheduleAuto(d.tabId);
+});
+chrome.webNavigation.onHistoryStateUpdated.addListener((d) => {
+  if (d.frameId === 0) scheduleAuto(d.tabId);
+});
+chrome.tabs.onRemoved.addListener((tabId) => cancelAuto(tabId));
 
 connect();

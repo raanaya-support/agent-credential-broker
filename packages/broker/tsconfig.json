@@ -2,5 +2,5 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": { "rootDir": "src", "outDir": "dist", "types": ["node"] },
   "include": ["src"],
-  "references": [{"path":"../core"},{"path":"../dashboard"},{"path":"../vault-fake"},{"path":"../vault-bitwarden"}]
+  "references": [{"path":"../core"},{"path":"../dashboard"},{"path":"../vault-fake"},{"path":"../vault-bitwarden"},{"path":"../vault-keepass"}]
 }

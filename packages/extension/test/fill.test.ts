@@ -203,3 +203,78 @@ describe('fillAndSubmit', () => {
     expect(p.form.submits).toBe(1);
   });
 });
+
+describe('fillAndSubmit multi-step sign-ins', () => {
+  const WITH_CODE = { ...CREDS, totp: '123456' };
+
+  it('fills the one-time code when the page only asks for a code', () => {
+    const p = setup();
+    p.pw.hidden = true;
+    p.user.attrs = { type: 'tel', name: 'totpPin' };
+    expect(fillAndSubmit(O, WITH_CODE, CFG)).toEqual({ status: 'submitted' });
+    expect(p.user.v).toBe('123456');
+    expect(p.form.submits).toBe(1);
+  });
+
+  it('recognises autocomplete="one-time-code"', () => {
+    const p = setup();
+    p.pw.hidden = true;
+    p.user.attrs = { type: 'text', autocomplete: 'one-time-code' };
+    expect(fillAndSubmit(O, WITH_CODE, CFG).status).toBe('submitted');
+    expect(p.user.v).toBe('123456');
+  });
+
+  it('does not fill a code without one, or into an unrelated text box', () => {
+    const p = setup();
+    p.pw.hidden = true;
+    p.user.attrs = { type: 'tel', name: 'totpPin' };
+    expect(fillAndSubmit(O, CREDS, CFG)).toEqual({ status: 'error', code: 'no_form' });
+    p.user.attrs = { type: 'text', name: 'search' };
+    expect(fillAndSubmit(O, WITH_CODE, CFG)).toEqual({ status: 'error', code: 'no_form' });
+    expect(p.user.v).toBe('');
+  });
+
+  it('fills only the username on identifier-first pages', () => {
+    const p = setup();
+    p.pw.hidden = true;
+    p.user.attrs = { type: 'email', id: 'identifierId' };
+    expect(fillAndSubmit(O, WITH_CODE, CFG)).toEqual({ status: 'submitted' });
+    expect(p.user.v).toBe('test-user');
+    expect(p.pw.v).toBe('');
+  });
+
+  it('never refills a page whose fields already hold values', () => {
+    const p = setup();
+    p.pw.v = 'typed-by-someone';
+    expect(fillAndSubmit(O, CREDS, CFG)).toEqual({ status: 'error', code: 'no_form' });
+    expect(p.user.v).toBe('');
+    p.pw.hidden = true;
+    p.user.attrs = { type: 'email' };
+    p.user.v = 'someone@example.test';
+    expect(fillAndSubmit(O, CREDS, CFG)).toEqual({ status: 'error', code: 'no_form' });
+  });
+
+  it('clicks a visible Next button when there is no <form>', () => {
+    const p = setup();
+    p.pw.hidden = true;
+    p.user.attrs = { type: 'email' };
+    p.user.form = null;
+    const next = new FakeEl({});
+    (next as unknown as { textContent: string }).textContent = ' Next ';
+    const doc = (globalThis as Record<string, any>).document;
+    const inputs = doc.querySelectorAll('input');
+    doc.querySelectorAll = (s: string) => (s === 'input' ? inputs : [next]);
+    expect(fillAndSubmit(O, CREDS, CFG)).toEqual({ status: 'submitted' });
+    expect(next.clicked).toBe(1);
+    expect(p.user.v).toBe('test-user');
+  });
+
+  it('no_form without a <form> or a recognisable button', () => {
+    const p = setup();
+    p.pw.hidden = true;
+    p.user.attrs = { type: 'email' };
+    p.user.form = null;
+    expect(fillAndSubmit(O, CREDS, CFG)).toEqual({ status: 'error', code: 'no_form' });
+    expect(p.user.v).toBe('');
+  });
+});

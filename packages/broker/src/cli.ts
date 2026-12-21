@@ -10,6 +10,7 @@ import type { VaultAdapter } from '@acb/core';
 import { acbHome } from '@acb/core/node';
 import { FakeVault } from '@acb/vault-fake';
 import { BitwardenVault } from '@acb/vault-bitwarden';
+import { KeePassVault } from '@acb/vault-keepass';
 import { hashPassword } from './auth.js';
 import { PASSWORD_SETTING } from './dashboard-server.js';
 import { startBroker } from './index.js';
@@ -74,6 +75,17 @@ async function createVault(args: string[]): Promise<{ vault: VaultAdapter; id: s
     if (!fixture) throw new Error('--vault fake needs --fake-fixture <path>');
     return { vault: FakeVault.fromFixture(fixture), id: 'fake' };
   }
+  if (kind === 'keepass') {
+    // ACB_KEEPASS_DB / ACB_KEEPASS_KEYFILE (paths); an optional database password is prompted for
+    // only when --keepass-password is given. Nothing is ever written back to the file.
+    const dbPath = flag(args, '--keepass-db') ?? process.env.ACB_KEEPASS_DB;
+    const keyFilePath = flag(args, '--keepass-keyfile') ?? process.env.ACB_KEEPASS_KEYFILE;
+    if (!dbPath) throw new Error('--vault keepass needs --keepass-db <path> or ACB_KEEPASS_DB');
+    const password = args.includes('--keepass-password') ? await promptHidden('KeePass database password: ') : undefined;
+    const vault = new KeePassVault({ dbPath, keyFilePath, password });
+    if ((await vault.status()) !== 'unlocked') throw new Error('The KeePass database could not be opened with the given key.');
+    return { vault, id: 'keepass' };
+  }
   if (kind !== 'bitwarden') throw new Error(`Unknown vault "${kind}"`);
   // ACB_BW_PATH: full path to bw.exe when it is not on PATH (npm's bw.cmd cannot be spawned without a shell).
   const bwPath = process.env.ACB_BW_PATH || undefined;
@@ -103,7 +115,10 @@ try {
   if (cmd === 'set-password') await setPassword();
   else if (cmd === 'start') await start(rest);
   else {
-    console.error('Usage: acb-broker set-password | start [--vault bitwarden|fake] [--fake-fixture <path>]');
+    console.error(
+      'Usage: acb-broker set-password | start [--vault bitwarden|keepass|fake] [--fake-fixture <path>] ' +
+        '[--keepass-db <path>] [--keepass-keyfile <path>] [--keepass-password]',
+    );
     process.exitCode = 1;
   }
 } catch (e) {
