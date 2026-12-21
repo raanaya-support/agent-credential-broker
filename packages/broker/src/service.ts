@@ -316,7 +316,9 @@ export class BrokerService implements BrokerAgentApi {
       const secret = await this.vault.getSecret(job.itemId);
       sealed = await sealSecret(
         pairedPublicKey,
-        { username: secret.username, password: secret.password },
+        secret.totp
+          ? { username: secret.username, password: secret.password, totp: secret.totp }
+          : { username: secret.username, password: secret.password },
         secretAad(params.jobId, job.origin, params.documentId),
       );
     } catch {

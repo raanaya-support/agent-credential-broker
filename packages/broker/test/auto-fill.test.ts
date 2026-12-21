@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { exportPublicKey, generateRecipientKeyPair } from '@acb/core';
+import { exportPublicKey, generateRecipientKeyPair, openSecret, secretAad } from '@acb/core';
 import type { VaultItemRef } from '@acb/core';
 import { AUTO_AGENT_ID, AUTO_JOB_TTL_MS, AUTO_MAX_PER_WINDOW, AUTO_WINDOW_MS } from '../src/service.js';
 import { makeCtx } from './helpers.js';
@@ -95,6 +95,19 @@ describe('autoFill', () => {
     expect(ctx.service.isJobClaimed(r.jobId)).toBe(true);
     expect(ctx.service.recordAutoResult(r.jobId, 'submitted')).toBe(true);
     expect(ctx.service.recordAutoResult(r.jobId, 'submitted')).toBe(false);
+  });
+
+  it('seals the one-time code together with the password', async () => {
+    const ctx = makeCtx([auto('a1', 'https://login.example.com')]);
+    ctx.vault.getSecret = async () => ({ username: 'u', password: 'p', totp: '654321' });
+    const kp = await generateRecipientKeyPair();
+    const pub = await exportPublicKey(kp.publicKey);
+    ctx.store.setPairing(pub, 'paired', ctx.clock.now);
+    const r = await ctx.service.autoFill({ tabOrigin: 'https://login.example.com' });
+    if (r.status !== 'job') throw new Error('expected job');
+    const claim = await ctx.service.claimSecret({ jobId: r.jobId, tabOrigin: 'https://login.example.com', documentId: 'd9' }, pub);
+    const opened = await openSecret(kp.privateKey, claim.sealed, secretAad(r.jobId, 'https://login.example.com', 'd9'));
+    expect(opened).toEqual({ username: 'u', password: 'p', totp: '654321' });
   });
 
   it('an auto job expires if not claimed in time', async () => {
