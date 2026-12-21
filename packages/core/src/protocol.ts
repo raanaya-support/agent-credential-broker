@@ -96,7 +96,27 @@ export interface PairResult {
   pairingCode: string;
 }
 
-export type FillerMethod = 'claimSecret' | 'fillResult' | 'pair';
+/**
+ * Filler -> broker: "the top frame of a tab just showed this origin; is there a login the human
+ * marked for automatic filling here?" The broker answers with a one-use fill job (the normal
+ * claimSecret flow then runs) or with a reason code. Never any secret or item data.
+ */
+export interface AutoFillParams {
+  tabOrigin: Origin;
+}
+export type AutoFillNoneReason =
+  | 'no_auto_item'
+  | 'ambiguous'
+  | 'sensitive_site'
+  | 'rate_limited'
+  | 'vault_locked'
+  | 'insecure_site'
+  | 'invalid_site';
+export type AutoFillResult =
+  | { status: 'job'; jobId: string; origin: Origin; expiresAt: number }
+  | { status: 'none'; reason: AutoFillNoneReason };
+
+export type FillerMethod = 'claimSecret' | 'fillResult' | 'pair' | 'autoFill';
 
 export type ClientMessage = HelloMessage | RpcRequest;
 export type BrokerMessage = HelloOk | RpcResponse | FillJobMessage;

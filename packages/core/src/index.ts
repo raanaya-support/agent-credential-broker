@@ -7,3 +7,4 @@ export * from './origin.js';
 export * from './grants.js';
 export * from './crypto.js';
 export * from './redact.js';
+export * from './sensitive.js';

@@ -43,6 +43,15 @@ describe('seal / open', () => {
     expect(await openSecret(kp.privateKey, sealed, AAD)).toEqual(SECRET);
   });
 
+  it('round-trips a one-time code and omits it when absent', async () => {
+    const kp = await generateRecipientKeyPair();
+    const pub = await exportPublicKey(kp.publicKey);
+    const withCode = await sealSecret(pub, { ...SECRET, totp: '123456' }, AAD);
+    expect(await openSecret(kp.privateKey, withCode, AAD)).toEqual({ ...SECRET, totp: '123456' });
+    const without = await sealSecret(pub, { ...SECRET, totp: '' }, AAD);
+    expect(await openSecret(kp.privateKey, without, AAD)).toEqual(SECRET);
+  });
+
   it('does not contain the plaintext and uses a fresh epk/iv each time', async () => {
     const kp = await generateRecipientKeyPair();
     const pub = await exportPublicKey(kp.publicKey);

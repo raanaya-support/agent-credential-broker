@@ -5,6 +5,7 @@
     { "path": "packages/dashboard" },
     { "path": "packages/vault-fake" },
     { "path": "packages/vault-bitwarden" },
+    { "path": "packages/vault-keepass" },
     { "path": "packages/broker" },
     { "path": "packages/mcp-server" },
     { "path": "packages/native-host" }

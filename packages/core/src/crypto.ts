@@ -64,7 +64,7 @@ async function deriveAesKey(
 
 export async function sealSecret(
   recipientPublicKeyB64u: string,
-  secret: { username: string; password: string },
+  secret: { username: string; password: string; totp?: string },
   aad: string,
 ): Promise<SealedSecret> {
   const recipient = await subtle.importKey('raw', b64uDecode(recipientPublicKeyB64u) as BufferSource, ECDH, false, []);
@@ -73,7 +73,9 @@ export async function sealSecret(
   const key = await deriveAesKey(eph.privateKey, recipient, epkRaw, 'encrypt');
   // Fresh random IV per message (the key is also fresh per message).
   const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
-  const plaintext = enc.encode(JSON.stringify({ username: secret.username, password: secret.password }));
+  const body: { username: string; password: string; totp?: string } = { username: secret.username, password: secret.password };
+  if (typeof secret.totp === 'string' && secret.totp) body.totp = secret.totp;
+  const plaintext = enc.encode(JSON.stringify(body));
   const ct = await subtle.encrypt({ name: 'AES-GCM', iv, additionalData: enc.encode(aad) }, key, plaintext);
   return { epk: b64uEncode(epkRaw), iv: b64uEncode(iv), ct: b64uEncode(new Uint8Array(ct)) };
 }
@@ -83,7 +85,7 @@ export async function openSecret(
   privateKey: CryptoKey,
   sealed: SealedSecret,
   aad: string,
-): Promise<{ username: string; password: string }> {
+): Promise<{ username: string; password: string; totp?: string }> {
   const epkRaw = b64uDecode(sealed.epk);
   const epk = await subtle.importKey('raw', epkRaw as BufferSource, ECDH, false, []);
   const key = await deriveAesKey(privateKey, epk, epkRaw, 'decrypt');
@@ -92,6 +94,6 @@ export async function openSecret(
     key,
     b64uDecode(sealed.ct) as BufferSource,
   );
-  const { username, password } = JSON.parse(new TextDecoder().decode(pt)) as { username: string; password: string };
-  return { username, password };
+  const { username, password, totp } = JSON.parse(new TextDecoder().decode(pt)) as { username: string; password: string; totp?: unknown };
+  return typeof totp === 'string' && totp ? { username, password, totp } : { username, password };
 }

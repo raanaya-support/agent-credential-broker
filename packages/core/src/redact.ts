@@ -11,10 +11,15 @@ const REDACTED = '[REDACTED]';
 export class Secret implements SecretMaterial {
   readonly #username: string;
   readonly #password: string;
+  readonly #totp: string | undefined;
 
-  constructor(username: string, password: string) {
+  constructor(username: string, password: string, totp?: string) {
     this.#username = username;
     this.#password = password;
+    this.#totp = totp;
+  }
+  get totp(): string | undefined {
+    return this.#totp;
   }
   get username(): string {
     return this.#username;

@@ -13,6 +13,7 @@ import {
   classifyOrigin,
   computeExpiry,
   findUsableGrant,
+  isSensitiveOrigin,
   isGrantUsable,
   normalizeOrigin,
   pairingCode,
@@ -23,7 +24,9 @@ import {
 } from '@acb/core';
 import type {
   ApprovalRequest,
+  AutoFillResult,
   BrokerAgentApi,
+  FillErrorCode,
   ClaimSecretParams,
   ClaimSecretResult,
   FillConfig,
@@ -51,6 +54,14 @@ const DEFAULT_WAIT_MS = 20_000;
 const MAX_WAIT_MS = 60_000;
 const MAX_HINT_LEN = 500;
 
+/** Agent label recorded on grants created by automatic filling (no agent asked; the extension did). */
+export const AUTO_AGENT_ID = 'auto-fill';
+/** An automatic fill job must be claimed quickly: the extension asks right after a page loads. */
+export const AUTO_JOB_TTL_MS = 30 * 1000;
+/** Per origin: at most this many automatic fills per window, so a failing login cannot loop. */
+export const AUTO_MAX_PER_WINDOW = 6;
+export const AUTO_WINDOW_MS = 10 * 60 * 1000;
+
 /** An error with a stable machine code and a generic, secret-free message. */
 export class BrokerError extends Error {
   constructor(readonly code: string, message: string) {
@@ -66,6 +77,8 @@ interface FillJob {
   agentId: string;
   expiresAt: number;
   claimed: boolean;
+  /** Created by autoFill() (the human's "agent-auto" tag), not by an approved request. */
+  auto?: boolean;
 }
 
 export interface BrokerServiceOptions {
@@ -74,6 +87,8 @@ export interface BrokerServiceOptions {
   filler: Filler;
   notifier: Notifier;
   clock?: () => number;
+  /** Extra hosts (and their subdomains) never to fill automatically, on top of the built-in money list. */
+  sensitiveHosts?: string[];
 }
 
 export interface ItemInfo {
@@ -90,6 +105,9 @@ export class BrokerService implements BrokerAgentApi {
   private readonly notifier: Notifier;
   private readonly clock: () => number;
   private readonly jobs = new Map<string, FillJob>();
+  private readonly sensitiveHosts: string[];
+  /** origin -> timestamps of recent automatic fill jobs (rate limit). */
+  private readonly autoRecent = new Map<Origin, number[]>();
 
   constructor(opts: BrokerServiceOptions) {
     this.store = opts.store;
@@ -97,6 +115,7 @@ export class BrokerService implements BrokerAgentApi {
     this.filler = opts.filler;
     this.notifier = opts.notifier;
     this.clock = opts.clock ?? Date.now;
+    this.sensitiveHosts = opts.sensitiveHosts ?? [];
   }
 
   // ------------------------------------------------------------------ agent API
@@ -116,7 +135,7 @@ export class BrokerService implements BrokerAgentApi {
     // Belt and braces: the adapter must exact-match, but we re-check here.
     const found = (await this.vault.find(hint, origin)).filter((c) => c.origins.includes(origin));
     if (found.length === 0) return fail('no_match', 'No vault item matches this site.');
-    const candidates = found.filter((c) => this.store.getPolicy(c.itemId) !== 'blocked');
+    const candidates = found.filter((c) => !c.blocked && this.store.getPolicy(c.itemId) !== 'blocked');
     if (candidates.length === 0) return fail('blocked', 'Logins for this site are blocked by the user.');
 
     const grant = findUsableGrant(
@@ -197,6 +216,80 @@ export class BrokerService implements BrokerAgentApi {
       .map(toGrantSummary);
   }
 
+  // ------------------------------------------------------------------ automatic filling
+
+  /**
+   * Called by the filler when a tab's top frame shows `tabOrigin`. Creates a one-use fill job only
+   * when the human tagged exactly one vault item "agent-auto" for this exact origin, the item is not
+   * blocked, the site is not a money site, and the per-origin rate limit allows it. The standing
+   * authorisation is the tag the human set in their own vault; every job is audited.
+   */
+  async autoFill(params: { tabOrigin: string }): Promise<AutoFillResult> {
+    const none = (reason: Extract<AutoFillResult, { status: 'none' }>['reason']): AutoFillResult => ({ status: 'none', reason });
+    const origin = typeof params?.tabOrigin === 'string' ? normalizeOrigin(params.tabOrigin) : null;
+    if (!origin) return none('invalid_site');
+    if (classifyOrigin(origin) === 'http-public') return none('insecure_site');
+    if ((await this.vaultStatus()) !== 'unlocked') return none('vault_locked');
+
+    let found;
+    try {
+      found = (await this.vault.find(undefined, origin)).filter((c) => c.origins.includes(origin));
+    } catch {
+      return none('vault_locked');
+    }
+    const auto = found.filter((c) => c.autoFill && !c.blocked && this.store.getPolicy(c.itemId) !== 'blocked');
+    if (auto.length === 0) return none('no_auto_item');
+    if (isSensitiveOrigin(origin, this.sensitiveHosts)) {
+      this.store.audit('auto_fill_refused', { origin, itemId: auto[0]!.itemId, detail: { reason: 'sensitive_site' } });
+      return none('sensitive_site');
+    }
+    if (auto.length > 1) {
+      this.store.audit('auto_fill_refused', { origin, detail: { reason: 'ambiguous', candidates: auto.length } });
+      return none('ambiguous');
+    }
+
+    const now = this.clock();
+    const recent = (this.autoRecent.get(origin) ?? []).filter((t) => now - t < AUTO_WINDOW_MS);
+    if (recent.length >= AUTO_MAX_PER_WINDOW) {
+      this.autoRecent.set(origin, recent);
+      this.store.audit('auto_fill_refused', { origin, itemId: auto[0]!.itemId, detail: { reason: 'rate_limited' } });
+      return none('rate_limited');
+    }
+    recent.push(now);
+    this.autoRecent.set(origin, recent);
+
+    const item = auto[0]!;
+    const grant: Grant = {
+      id: randomUUID(), itemId: item.itemId, itemName: item.name, origin, agentId: AUTO_AGENT_ID,
+      createdAt: now, expiresAt: now + AUTO_JOB_TTL_MS, maxUses: 1, uses: 0, revokedAt: null,
+    };
+    this.store.insertGrant(grant);
+    const jobId = randomBytes(16).toString('hex');
+    this.pruneJobs(now);
+    this.jobs.set(jobId, { grantId: grant.id, itemId: item.itemId, origin, agentId: AUTO_AGENT_ID, expiresAt: now + AUTO_JOB_TTL_MS, claimed: false, auto: true });
+    this.store.audit('auto_fill_job', { agentId: AUTO_AGENT_ID, origin, itemId: item.itemId, grantId: grant.id, detail: { jobId } });
+    return { status: 'job', jobId, origin, expiresAt: now + AUTO_JOB_TTL_MS };
+  }
+
+  /** True when `jobId` is a live job whose secret has been claimed (R5: only those may report "submitted"). */
+  isJobClaimed(jobId: string): boolean {
+    return this.jobs.get(jobId)?.claimed === true;
+  }
+
+  /** Records the filler's outcome for an automatic job. Returns false for unknown or non-automatic jobs. */
+  recordAutoResult(jobId: string, status: 'submitted' | 'error', code?: FillErrorCode): boolean {
+    const job = this.jobs.get(jobId);
+    if (!job?.auto) return false;
+    // R5: "submitted" without a claimed secret is a forged result.
+    const ok = status === 'submitted' && job.claimed;
+    this.store.audit('auto_fill_result', {
+      agentId: AUTO_AGENT_ID, origin: job.origin, itemId: job.itemId, grantId: job.grantId,
+      detail: ok ? { status: 'submitted' } : { status: 'error', code: status === 'submitted' ? 'not_claimed' : (code ?? 'injection_failed') },
+    });
+    this.jobs.delete(jobId);
+    return true;
+  }
+
   // ------------------------------------------------------------------ filler API
 
   /**
@@ -223,7 +316,9 @@ export class BrokerService implements BrokerAgentApi {
       const secret = await this.vault.getSecret(job.itemId);
       sealed = await sealSecret(
         pairedPublicKey,
-        { username: secret.username, password: secret.password },
+        secret.totp
+          ? { username: secret.username, password: secret.password, totp: secret.totp }
+          : { username: secret.username, password: secret.password },
         secretAad(params.jobId, job.origin, params.documentId),
       );
     } catch {

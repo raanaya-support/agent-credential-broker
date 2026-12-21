@@ -11,6 +11,7 @@ export default defineConfig({
       { find: /^@acb\/broker$/, replacement: p('./packages/broker/src/index.ts') },
       { find: /^@acb\/vault-fake$/, replacement: p('./packages/vault-fake/src/index.ts') },
       { find: /^@acb\/vault-bitwarden$/, replacement: p('./packages/vault-bitwarden/src/index.ts') },
+      { find: /^@acb\/vault-keepass$/, replacement: p('./packages/vault-keepass/src/index.ts') },
       { find: /^@acb\/mcp-server$/, replacement: p('./packages/mcp-server/src/index.ts') },
     ],
   },

@@ -5,7 +5,20 @@
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
-  "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },
-  "dependencies": { "@acb/core": "0.1.0", "@acb/dashboard": "0.1.0", "@acb/vault-fake": "0.1.0", "@acb/vault-bitwarden": "0.1.0" },
-  "bin": { "acb-broker": "./dist/cli.js" }
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@acb/core": "0.1.0",
+    "@acb/dashboard": "0.1.0",
+    "@acb/vault-bitwarden": "0.1.0",
+    "@acb/vault-fake": "0.1.0",
+    "@acb/vault-keepass": "0.1.0"
+  },
+  "bin": {
+    "acb-broker": "./dist/cli.js"
+  }
 }
